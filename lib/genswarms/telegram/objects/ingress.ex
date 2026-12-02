@@ -60,6 +60,7 @@ defmodule Genswarms.Telegram.Objects.Ingress do
       poll_failures: 0,
       last_poll_ok_ms: nil,
       conflict_count: 0,
+      last_error: nil,
       poll_health_sink: Map.get(config, :poll_health_sink),
       allowed_updates:
         Map.get(config, :allowed_updates, [
@@ -138,7 +139,7 @@ defmodule Genswarms.Telegram.Objects.Ingress do
               "#{inspect(kind)} #{inspect(reason)}"
           )
 
-          {%{state | poll_failures: failures}, []}
+          {put_poll_error(%{state | poll_failures: failures}, {kind, reason}), []}
       end
 
     notify_health_sink(state)
@@ -157,7 +158,12 @@ defmodule Genswarms.Telegram.Objects.Ingress do
       "telegram ingress poll task died before result (#{failures} in a row): #{inspect(reason)}"
     )
 
-    state = %{state | poll_ref: nil, poll_pid: nil, poll_failures: failures}
+    state =
+      put_poll_error(
+        %{state | poll_ref: nil, poll_pid: nil, poll_failures: failures},
+        {:poll_task_down, reason}
+      )
+
     schedule_poll(state)
     {:noreply, state}
   end
@@ -186,7 +192,9 @@ defmodule Genswarms.Telegram.Objects.Ingress do
        ok: true,
        bot_ref: state.bot_ref,
        routed: length(state.routed),
+       poll_enabled: state.poll_enabled,
        last_poll_ok_ms: state.last_poll_ok_ms,
+       last_error: Map.get(state, :last_error),
        conflict_count: state.conflict_count,
        poll_failures: state.poll_failures
      }, state}
@@ -561,13 +569,15 @@ defmodule Genswarms.Telegram.Objects.Ingress do
     # queue is not stuck — but `poll_failures` is the health signal the host
     # reads through `notify_health_sink/1`, and silently absorbing crashes here
     # would zero the one counter that makes this class of fault visible.
-    status = if Map.get(state, :crashed_updates, 0) > 0, do: {:error, :update_crashed}, else: status
+    status =
+      if Map.get(state, :crashed_updates, 0) > 0, do: {:error, :update_crashed}, else: status
 
     state =
       if status == :ok do
         %{state | poll_failures: 0, last_poll_ok_ms: System.system_time(:millisecond)}
+        |> Map.put(:last_error, nil)
       else
-        %{state | poll_failures: state.poll_failures + 1}
+        put_poll_error(%{state | poll_failures: state.poll_failures + 1}, status)
       end
 
     {state, messages}
@@ -582,7 +592,23 @@ defmodule Genswarms.Telegram.Objects.Ingress do
         do: state.conflict_count + 1,
         else: state.conflict_count
 
-    {%{state | poll_failures: failures, conflict_count: conflict_count}, []}
+    {put_poll_error(%{state | poll_failures: failures, conflict_count: conflict_count}, reason),
+     []}
+  end
+
+  # `last_error` is the most recent poll failure as a short, JSON-safe string
+  # for `status` / the health sink; cleared by the next clean poll. The token
+  # is scrubbed because clients are pluggable and status is readable by peers.
+  defp put_poll_error(state, {:error, reason}), do: put_poll_error(state, reason)
+
+  defp put_poll_error(state, reason) do
+    text =
+      reason
+      |> inspect(limit: 20, printable_limit: 300)
+      |> String.replace(to_string(state.token), "[REDACTED]")
+      |> String.slice(0, 300)
+
+    Map.put(state, :last_error, text)
   end
 
   defp process_polled_updates(updates, state) do
@@ -695,6 +721,7 @@ defmodule Genswarms.Telegram.Objects.Ingress do
       last_poll_ok_ms: state.last_poll_ok_ms,
       conflict_count: state.conflict_count,
       poll_failures: state.poll_failures,
+      last_error: Map.get(state, :last_error),
       at_ms: System.system_time(:millisecond)
     }
 

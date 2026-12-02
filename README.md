@@ -126,6 +126,13 @@ and `conflict_count` (bumped only on a `getUpdates` 409, never on other poll
 failures). Both surface in `{"action":"status"}` alongside the existing
 `poll_failures`.
 
+`status` is the health snapshot a monitor can query without sending a
+Telegram message. It also returns `poll_enabled` (disabled polling is
+reported as `false`, with `ok` still `true` — disabled is not unhealthy) and
+`last_error`: a short string for the most recent poll error, poll task crash
+or crashed update, reset to `null` by the next clean poll. The same
+`last_error` is included in the `poll_health_sink` map.
+
 A host can also inject `poll_health_sink` — a 1-arity fun in ingress config,
 called after every poll result (success and failure alike) with
 `%{last_poll_ok_ms:, conflict_count:, poll_failures:, at_ms:}`. A

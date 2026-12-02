@@ -23,7 +23,12 @@ defmodule Genswarms.Telegram.IngressPollHealthTest do
     {:ok, state} =
       Ingress.init(
         Map.merge(
-          %{bot_token: "secret-token", client: Fake, client_opts: [fake: fake], poll_enabled: false},
+          %{
+            bot_token: "secret-token",
+            client: Fake,
+            client_opts: [fake: fake],
+            poll_enabled: false
+          },
           extra
         )
       )
